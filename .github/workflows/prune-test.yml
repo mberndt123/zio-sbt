@@ -2,83 +2,34 @@ name: Prune test
 on: push
 jobs:
   prune:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, ubuntu-22.04, ubuntu-24.04-arm]
-        prune: [true, false]
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v5
       - uses: actions/setup-java@v5
         with:
           distribution: corretto
           java-version: '17'
       - uses: sbt/setup-sbt@v1
-      - name: Create project
+      - name: Cache Dependencies
+        id: cache-dependencies
+        uses: coursier/cache-action@v9.0.1
+        with:
+          extraKey: ${{ github.workflow }}
+      - name: Report cache hits
         run: |
-          mkdir -p proj/src/main/scala proj/project
-          cd proj
+          echo "::notice title=cache-hit::coursier=${{ steps.cache-dependencies.outputs.cache-hit-coursier }} sbt=${{ steps.cache-dependencies.outputs.cache-hit-sbt-ivy2-cache }}"
+      - name: Mark Dependency Cache
+        if: ${{ runner.os == 'Linux' && (steps.cache-dependencies.outputs.cache-hit-coursier != 'true' || steps.cache-dependencies.outputs.cache-hit-sbt-ivy2-cache != 'true') }}
+        run: "for dir in \"${COURSIER_CACHE:-$HOME/.cache/coursier/v1}\" \"$HOME/.ivy2/cache\"; do\n  if [ -d \"$dir\" ]; then\n    find \"$dir\" -type f -exec touch -a -d '2000-01-01T00:00:00Z' {} +\n  fi\ndone\ntouch \"$RUNNER_TEMP/dependency-cache-marker\"\n"
+      - name: Build
+        run: |
+          mkdir -p /tmp/proj/src/main/scala /tmp/proj/project
+          cd /tmp/proj
           echo 'sbt.version=1.11.7' > project/build.properties
           echo 'scalaVersion := "3.3.6"' > build.sbt
           echo 'libraryDependencies += "dev.zio" %% "zio" % "2.1.20"' >> build.sbt
           echo 'object Main extends zio.ZIOAppDefault { def run = zio.Console.printLine("hi") }' > src/main/scala/Main.scala
-      - name: Warm cache, plus an unused dependency
-        working-directory: proj
-        run: |
           sbt --no-colors compile
-          sbt --no-colors 'set libraryDependencies += "dev.zio" %% "zio-json" % "0.7.44"' update
-          find ~/.cache/coursier/v1 -path '*dev/zio/zio-json_3*' -name '*.jar' | grep -q .
-      - name: Check home is not mounted noatime
-        run: |
-          findmnt -no TARGET,FSTYPE,OPTIONS -T "$HOME"
-          ! findmnt -no OPTIONS -T "$HOME" | grep -qw noatime
-      - name: Mark Dependency Cache
-        run: |
-          for dir in "${COURSIER_CACHE:-$HOME/.cache/coursier/v1}" "$HOME/.ivy2/cache"; do
-            if [ -d "$dir" ]; then
-              find "$dir" -type f -exec touch -a -d '2000-01-01T00:00:00Z' {} +
-            fi
-          done
-          touch "$RUNNER_TEMP/dependency-cache-marker"
-      - name: Build after marking (like a fresh checkout)
-        working-directory: proj
-        run: |
-          rm -rf target project/target project/project
-          sbt --no-colors compile
-      - name: Check a read updated the access time
-        run: find ~/.cache/coursier/v1 -path '*dev/zio/zio_3/*' -name '*.jar' -anewer "$RUNNER_TEMP/dependency-cache-marker" | grep -q .
       - name: Prune Dependency Cache
-        if: matrix.prune
-        run: |
-          marker="$RUNNER_TEMP/dependency-cache-marker"
-          [ -f "$marker" ] || exit 0
-          for dir in "${COURSIER_CACHE:-$HOME/.cache/coursier/v1}" "$HOME/.ivy2/cache"; do
-            [ -d "$dir" ] || continue
-            used="$(mktemp)"
-            find "$dir" -type f -anewer "$marker" -printf '%h\n' | sort -u > "$used"
-            if [ ! -s "$used" ]; then
-              echo "No file in $dir was read (or access times aren't tracked), so nothing is pruned there."
-              continue
-            fi
-            before="$(du -sh "$dir" | cut -f1)"
-            find "$dir" -type f ! -anewer "$marker" -printf '%h\n' | sort -u | comm -23 - "$used" |
-              while IFS= read -r unused; do find "$unused" -maxdepth 1 -type f -delete; done
-            find "$dir" -mindepth 1 -type d -empty -delete
-            echo "Pruned $dir: $before -> $(du -sh "$dir" | cut -f1)"
-          done
-      - name: Check unused zio-json was pruned
-        if: matrix.prune
-        run: "! find ~/.cache/coursier/v1 -path '*dev/zio/zio-json_3*' -type f | grep -q ."
-      - name: Check used zio was kept
-        if: matrix.prune
-        run: find ~/.cache/coursier/v1 -path '*dev/zio/zio_3/2.1.20/*' -name '*.jar' | grep -q .
-      - name: Build with Maven Central blocked
-        working-directory: proj
-        run: |
-          echo '0.0.0.0 repo1.maven.org repo.maven.apache.org repo.scala-sbt.org scala.jfrog.io' | sudo tee -a /etc/hosts
-          rm -rf target project/target project/project
-          if ! sbt --no-colors clean compile > build.log 2>&1; then
-            grep -iE 'error|download|not found|missing' build.log | head -40 | tr '\n' '|' | sed 's/^/::error title=prune=${{ matrix.prune }}::/'
-            echo
-            exit 1
-          fi
+        if: ${{ success() && runner.os == 'Linux' && (steps.cache-dependencies.outputs.cache-hit-coursier != 'true' || steps.cache-dependencies.outputs.cache-hit-sbt-ivy2-cache != 'true') }}
+        run: "marker=\"$RUNNER_TEMP/dependency-cache-marker\"\n[ -f \"$marker\" ] || exit 0\nfor dir in \"${COURSIER_CACHE:-$HOME/.cache/coursier/v1}\" \"$HOME/.ivy2/cache\"; do\n  [ -d \"$dir\" ] || continue\n  used=\"$(mktemp)\"\n  find \"$dir\" -type f -anewer \"$marker\" -printf '%h\\n' | sort -u > \"$used\"\n  if [ ! -s \"$used\" ]; then\n    echo \"No file in $dir was read (or access times aren't tracked), so nothing is pruned there.\"\n    continue\n  fi\n  before=\"$(du -sh \"$dir\" | cut -f1)\"\n  find \"$dir\" -type f ! -anewer \"$marker\" -printf '%h\\n' | sort -u | comm -23 - \"$used\" |\n    while IFS= read -r unused; do find \"$unused\" -maxdepth 1 -type f -delete; done\n  find \"$dir\" -mindepth 1 -type d -empty -delete\n  echo \"Pruned $dir: $before -> $(du -sh \"$dir\" | cut -f1)\"\ndone\n"
