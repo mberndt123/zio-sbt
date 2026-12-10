@@ -622,6 +622,18 @@ object ZioSbtCiPlugin extends AutoPlugin {
     val ciSwapSizeGB: SettingKey[Int] = settingKey[Int]("Swap size, default is 0")
 
     /**
+     * When true, every job of the CI workflow and of the workflow regeneration
+     * workflow that has a "Cache Dependencies" step also gets a "Mark
+     * Dependency Cache" step right after it and a "Prune Dependency Cache" step
+     * at its end. Together they remove the coursier and Ivy cache directories
+     * that the job didn't read from, before coursier/cache-action saves the
+     * cache, so the cache doesn't keep every dependency version the build ever
+     * used. Default is true.
+     */
+    val ciPruneDependencyCache: SettingKey[Boolean] =
+      settingKey[Boolean]("Remove unused dependencies from the cache before it is saved, default is true")
+
+    /**
      * When true, the `release` job also runs on a push to the repository's
      * default branch, where `sbt ci-release` publishes a SNAPSHOT. When false,
      * it runs only on a published release or a manual dispatch. Default is
@@ -1539,6 +1551,7 @@ object ZioSbtCiPlugin extends AutoPlugin {
       val triggers         = ciWorkflowTriggers.value
       val concurrency      = ciConcurrency.value
       val permissions      = ciWorkflowPermissions.value
+      val pruneCache       = ciPruneDependencyCache.value
 
       // An empty trigger list encodes as no `on:` block at all, and GitHub rejects a workflow
       // without one. Better to say so here than to emit a file that silently never runs.
@@ -1548,8 +1561,11 @@ object ZioSbtCiPlugin extends AutoPlugin {
             "GitHub requires at least one trigger."
         )
 
-      val jobs =
-        buildJobs ++ lintJobs ++ testJobs ++ updateReadmeJobs ++ reportSuccessful ++ releaseJobs ++ postReleaseJobs
+      val jobs = {
+        val all =
+          buildJobs ++ lintJobs ++ testJobs ++ updateReadmeJobs ++ reportSuccessful ++ releaseJobs ++ postReleaseJobs
+        if (pruneCache) all.map(withDependencyCachePruning) else all
+      }
 
       val workflow = {
         val base = Workflow(
@@ -1807,8 +1823,9 @@ object ZioSbtCiPlugin extends AutoPlugin {
    * and pushes to the pull request branch.
    */
   lazy val regenerateWorkflowsWorkflow: Def.Initialize[Workflow] = Def.setting {
-    val bots     = ciDependencyUpdateBots.value.map(_.login)
-    val checkout = Step.SingleStep(
+    val bots       = ciDependencyUpdateBots.value.map(_.login)
+    val pruneCache = ciPruneDependencyCache.value
+    val checkout   = Step.SingleStep(
       name = "Git Checkout",
       uses = Some(ActionRef(V("actions/checkout"))),
       parameters = Map(
@@ -1824,60 +1841,60 @@ object ZioSbtCiPlugin extends AutoPlugin {
       bots.map(bot => Condition.Expression(s"github.event.pull_request.user.login == '$bot'"))
     val botCondition = botConditions.reduce(_ || _)
 
+    val regenerateJob = Job(
+      id = "regenerate",
+      name = "regenerate",
+      permissions = Map("contents" -> "write"),
+      condition = Some(
+        botCondition &&
+          Condition.Expression("github.event.pull_request.head.repo.full_name == github.repository")
+      ),
+      steps = Seq(
+        checkAppTokenStep,
+        Step.SingleStep(
+          name = "Generate Token",
+          id = Some("generate-token"),
+          condition = Some(appTokenConfigured),
+          uses = Some(ActionRef(V("zio/generate-github-app-token"))),
+          parameters = Map(
+            "app_id"          -> Json.Str("${{ secrets.APP_ID }}"),
+            "app_private_key" -> Json.Str("${{ secrets.APP_PRIVATE_KEY }}")
+          )
+        ),
+        checkout,
+        SetupJava(),
+        SetupSBT,
+        CacheDependencies,
+        Step.SingleStep(
+          name = "Regenerate GitHub workflow files",
+          run = Some(SbtCommand + " ciGenerateGithubWorkflow")
+        ),
+        Step.SingleStep(
+          name = "Commit and push the regenerated files if changed",
+          env = Map("HEAD_REF" -> "${{ github.head_ref }}"),
+          run = Some(
+            """|set -euo pipefail
+               |if git diff --quiet -- .github && [ -z "$(git ls-files --others --exclude-standard -- .github)" ]; then
+               |  echo "Generated files already up to date; nothing to do."
+               |  exit 0
+               |fi
+               |git config user.name "github-actions[bot]"
+               |git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+               |git add .github
+               |git commit -m "chore(ci): regenerate GitHub workflows"
+               |git push origin "HEAD:$HEAD_REF"
+               |""".stripMargin
+          )
+        )
+      )
+    )
+
     Workflow(
       name = "Regenerate CI workflows for bot PRs",
       triggers = Seq(Trigger.PullRequest(ignoredBranches = Seq(Branch.Named("gh-pages")))),
       permissions = Map("contents" -> "read"),
       concurrency = Some(Concurrency("regenerate-ci-workflows-${{ github.head_ref }}")),
-      jobs = Seq(
-        Job(
-          id = "regenerate",
-          name = "regenerate",
-          permissions = Map("contents" -> "write"),
-          condition = Some(
-            botCondition &&
-              Condition.Expression("github.event.pull_request.head.repo.full_name == github.repository")
-          ),
-          steps = Seq(
-            checkAppTokenStep,
-            Step.SingleStep(
-              name = "Generate Token",
-              id = Some("generate-token"),
-              condition = Some(appTokenConfigured),
-              uses = Some(ActionRef(V("zio/generate-github-app-token"))),
-              parameters = Map(
-                "app_id"          -> Json.Str("${{ secrets.APP_ID }}"),
-                "app_private_key" -> Json.Str("${{ secrets.APP_PRIVATE_KEY }}")
-              )
-            ),
-            checkout,
-            SetupJava(),
-            SetupSBT,
-            CacheDependencies,
-            Step.SingleStep(
-              name = "Regenerate GitHub workflow files",
-              run = Some(SbtCommand + " ciGenerateGithubWorkflow")
-            ),
-            Step.SingleStep(
-              name = "Commit and push the regenerated files if changed",
-              env = Map("HEAD_REF" -> "${{ github.head_ref }}"),
-              run = Some(
-                """|set -euo pipefail
-                   |if git diff --quiet -- .github && [ -z "$(git ls-files --others --exclude-standard -- .github)" ]; then
-                   |  echo "Generated files already up to date; nothing to do."
-                   |  exit 0
-                   |fi
-                   |git config user.name "github-actions[bot]"
-                   |git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-                   |git add .github
-                   |git commit -m "chore(ci): regenerate GitHub workflows"
-                   |git push origin "HEAD:$HEAD_REF"
-                   |""".stripMargin
-              )
-            )
-          )
-        )
-      )
+      jobs = Seq(if (pruneCache) withDependencyCachePruning(regenerateJob) else regenerateJob)
     )
   }
 
@@ -2660,6 +2677,7 @@ object ZioSbtCiPlugin extends AutoPlugin {
       ciUpdateReadmeCondition    := None,
       ciGroupSimilarTests        := false,
       ciSwapSizeGB               := 0,
+      ciPruneDependencyCache     := true,
       ciTargetJavaVersions       := Seq("17", "21", "25"),
       ciCheckArtifactsBuildSteps :=
         Seq(
@@ -2880,6 +2898,81 @@ object ZioSbtCiPlugin extends AutoPlugin {
     name = "Cache Dependencies",
     uses = Some(ActionRef(V("coursier/cache-action")))
   )
+
+  private val DependencyCacheDirs = """"${COURSIER_CACHE:-$HOME/.cache/coursier/v1}" "$HOME/.ivy2/cache""""
+
+  private val DependencyCacheMarker = "$RUNNER_TEMP/dependency-cache-marker"
+
+  /**
+   * The "Mark Dependency Cache" step. It sets the access time of every file in
+   * the coursier and Ivy caches to 2000-01-01 and then creates a marker file,
+   * so that "Prune Dependency Cache" can tell which files the job read. With
+   * the `relatime` mount option, the default on GitHub's Linux runners, reading
+   * a file whose access time is older than its change time updates it. Only
+   * runs on Linux.
+   */
+  lazy val MarkDependencyCache: Step.SingleStep = Step.SingleStep(
+    name = "Mark Dependency Cache",
+    condition = Some(Condition.Expression("runner.os == 'Linux'")),
+    run = Some(
+      s"""|for dir in $DependencyCacheDirs; do
+          |  if [ -d "$$dir" ]; then
+          |    find "$$dir" -type f -exec touch -a -d '2000-01-01T00:00:00Z' {} +
+          |  fi
+          |done
+          |touch "$DependencyCacheMarker"
+          |""".stripMargin
+    )
+  )
+
+  /**
+   * The "Prune Dependency Cache" step. In the coursier and Ivy caches, it
+   * deletes the files of each directory none of whose files the job read since
+   * "Mark Dependency Cache", then the directories left empty. Keeping or
+   * deleting whole directories keeps checksum files next to the artifacts they
+   * belong to. When no file at all was read, it assumes that access times
+   * aren't tracked and deletes nothing. Only runs on Linux, after the job's
+   * other steps succeeded.
+   */
+  lazy val PruneDependencyCache: Step.SingleStep = Step.SingleStep(
+    name = "Prune Dependency Cache",
+    condition = Some(Condition.Expression("success() && runner.os == 'Linux'")),
+    run = Some(
+      s"""|marker="$DependencyCacheMarker"
+          |[ -f "$$marker" ] || exit 0
+          |for dir in $DependencyCacheDirs; do
+          |  [ -d "$$dir" ] || continue
+          |  used="$$(mktemp)"
+          |  find "$$dir" -type f -anewer "$$marker" -printf '%h\\n' | sort -u > "$$used"
+          |  if [ ! -s "$$used" ]; then
+          |    echo "No file in $$dir was read (or access times aren't tracked), so nothing is pruned there."
+          |    continue
+          |  fi
+          |  before="$$(du -sh "$$dir" | cut -f1)"
+          |  find "$$dir" -type f ! -anewer "$$marker" -printf '%h\\n' | sort -u | comm -23 - "$$used" |
+          |    while IFS= read -r unused; do find "$$unused" -maxdepth 1 -type f -delete; done
+          |  find "$$dir" -mindepth 1 -type d -empty -delete
+          |  echo "Pruned $$dir: $$before -> $$(du -sh "$$dir" | cut -f1)"
+          |done
+          |""".stripMargin
+    )
+  )
+
+  /**
+   * Returns `job` with "Mark Dependency Cache" inserted right after its "Cache
+   * Dependencies" step and "Prune Dependency Cache" appended to its steps, or
+   * `job` unchanged when it has no "Cache Dependencies" step.
+   */
+  def withDependencyCachePruning(job: Job): Job = {
+    val steps = job.steps.flatMap(_.flatten)
+    val index = steps.indexWhere(_.uses == CacheDependencies.uses)
+
+    if (index < 0) job
+    else {
+      val (before, after) = steps.splitAt(index + 1)
+      job.withSteps((before ++ Seq(MarkDependencyCache) ++ after :+ PruneDependencyCache): _*)
+    }
+  }
 
   /**
    * The steps that check the website build: "Check website build process" runs

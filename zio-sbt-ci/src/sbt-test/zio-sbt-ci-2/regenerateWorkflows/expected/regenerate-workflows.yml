@@ -54,6 +54,15 @@ jobs:
       uses: sbt/setup-sbt@v1.5.7
     - name: Cache Dependencies
       uses: coursier/cache-action@v9.0.1
+    - name: Mark Dependency Cache
+      if: ${{ runner.os == 'Linux' }}
+      run: |
+        for dir in "${COURSIER_CACHE:-$HOME/.cache/coursier/v1}" "$HOME/.ivy2/cache"; do
+          if [ -d "$dir" ]; then
+            find "$dir" -type f -exec touch -a -d '2000-01-01T00:00:00Z' {} +
+          fi
+        done
+        touch "$RUNNER_TEMP/dependency-cache-marker"
     - name: Regenerate GitHub workflow files
       run: sbt --no-colors ciGenerateGithubWorkflow
     - name: Commit and push the regenerated files if changed
@@ -70,3 +79,22 @@ jobs:
         git push origin "HEAD:$HEAD_REF"
       env:
         HEAD_REF: ${{ github.head_ref }}
+    - name: Prune Dependency Cache
+      if: ${{ success() && runner.os == 'Linux' }}
+      run: |
+        marker="$RUNNER_TEMP/dependency-cache-marker"
+        [ -f "$marker" ] || exit 0
+        for dir in "${COURSIER_CACHE:-$HOME/.cache/coursier/v1}" "$HOME/.ivy2/cache"; do
+          [ -d "$dir" ] || continue
+          used="$(mktemp)"
+          find "$dir" -type f -anewer "$marker" -printf '%h\n' | sort -u > "$used"
+          if [ ! -s "$used" ]; then
+            echo "No file in $dir was read (or access times aren't tracked), so nothing is pruned there."
+            continue
+          fi
+          before="$(du -sh "$dir" | cut -f1)"
+          find "$dir" -type f ! -anewer "$marker" -printf '%h\n' | sort -u | comm -23 - "$used" |
+            while IFS= read -r unused; do find "$unused" -maxdepth 1 -type f -delete; done
+          find "$dir" -mindepth 1 -type d -empty -delete
+          echo "Pruned $dir: $before -> $(du -sh "$dir" | cut -f1)"
+        done

@@ -44,6 +44,15 @@ jobs:
       uses: sbt/setup-sbt@v1.5.7
     - name: Cache Dependencies
       uses: coursier/cache-action@v9.0.1
+    - name: Mark Dependency Cache
+      if: ${{ runner.os == 'Linux' }}
+      run: |
+        for dir in "${COURSIER_CACHE:-$HOME/.cache/coursier/v1}" "$HOME/.ivy2/cache"; do
+          if [ -d "$dir" ]; then
+            find "$dir" -type f -exec touch -a -d '2000-01-01T00:00:00Z' {} +
+          fi
+        done
+        touch "$RUNNER_TEMP/dependency-cache-marker"
     - name: Check all code compiles
       run: sbt --no-colors +Test/compile
     - name: Check artifacts build process
@@ -54,6 +63,25 @@ jobs:
       run: sbt --no-colors docs/checkDocsOnFreshWebsite
     - name: Check README generation
       run: sbt --no-colors docs/generateReadme
+    - name: Prune Dependency Cache
+      if: ${{ success() && runner.os == 'Linux' }}
+      run: |
+        marker="$RUNNER_TEMP/dependency-cache-marker"
+        [ -f "$marker" ] || exit 0
+        for dir in "${COURSIER_CACHE:-$HOME/.cache/coursier/v1}" "$HOME/.ivy2/cache"; do
+          [ -d "$dir" ] || continue
+          used="$(mktemp)"
+          find "$dir" -type f -anewer "$marker" -printf '%h\n' | sort -u > "$used"
+          if [ ! -s "$used" ]; then
+            echo "No file in $dir was read (or access times aren't tracked), so nothing is pruned there."
+            continue
+          fi
+          before="$(du -sh "$dir" | cut -f1)"
+          find "$dir" -type f ! -anewer "$marker" -printf '%h\n' | sort -u | comm -23 - "$used" |
+            while IFS= read -r unused; do find "$unused" -maxdepth 1 -type f -delete; done
+          find "$dir" -mindepth 1 -type d -empty -delete
+          echo "Pruned $dir: $before -> $(du -sh "$dir" | cut -f1)"
+        done
   lint:
     name: Lint
     runs-on: ubuntu-latest
@@ -73,10 +101,38 @@ jobs:
       uses: sbt/setup-sbt@v1.5.7
     - name: Cache Dependencies
       uses: coursier/cache-action@v9.0.1
+    - name: Mark Dependency Cache
+      if: ${{ runner.os == 'Linux' }}
+      run: |
+        for dir in "${COURSIER_CACHE:-$HOME/.cache/coursier/v1}" "$HOME/.ivy2/cache"; do
+          if [ -d "$dir" ]; then
+            find "$dir" -type f -exec touch -a -d '2000-01-01T00:00:00Z' {} +
+          fi
+        done
+        touch "$RUNNER_TEMP/dependency-cache-marker"
     - name: Check if the site workflow is up to date
       run: sbt --no-colors ciCheckGithubWorkflow
     - name: Lint
       run: sbt --no-colors lint
+    - name: Prune Dependency Cache
+      if: ${{ success() && runner.os == 'Linux' }}
+      run: |
+        marker="$RUNNER_TEMP/dependency-cache-marker"
+        [ -f "$marker" ] || exit 0
+        for dir in "${COURSIER_CACHE:-$HOME/.cache/coursier/v1}" "$HOME/.ivy2/cache"; do
+          [ -d "$dir" ] || continue
+          used="$(mktemp)"
+          find "$dir" -type f -anewer "$marker" -printf '%h\n' | sort -u > "$used"
+          if [ ! -s "$used" ]; then
+            echo "No file in $dir was read (or access times aren't tracked), so nothing is pruned there."
+            continue
+          fi
+          before="$(du -sh "$dir" | cut -f1)"
+          find "$dir" -type f ! -anewer "$marker" -printf '%h\n' | sort -u | comm -23 - "$used" |
+            while IFS= read -r unused; do find "$unused" -maxdepth 1 -type f -delete; done
+          find "$dir" -mindepth 1 -type d -empty -delete
+          echo "Pruned $dir: $before -> $(du -sh "$dir" | cut -f1)"
+        done
   test:
     name: Test
     runs-on: ubuntu-latest
@@ -103,8 +159,36 @@ jobs:
       uses: sbt/setup-sbt@v1.5.7
     - name: Cache Dependencies
       uses: coursier/cache-action@v9.0.1
+    - name: Mark Dependency Cache
+      if: ${{ runner.os == 'Linux' }}
+      run: |
+        for dir in "${COURSIER_CACHE:-$HOME/.cache/coursier/v1}" "$HOME/.ivy2/cache"; do
+          if [ -d "$dir" ]; then
+            find "$dir" -type f -exec touch -a -d '2000-01-01T00:00:00Z' {} +
+          fi
+        done
+        touch "$RUNNER_TEMP/dependency-cache-marker"
     - name: Test
       run: sbt --no-colors +test
+    - name: Prune Dependency Cache
+      if: ${{ success() && runner.os == 'Linux' }}
+      run: |
+        marker="$RUNNER_TEMP/dependency-cache-marker"
+        [ -f "$marker" ] || exit 0
+        for dir in "${COURSIER_CACHE:-$HOME/.cache/coursier/v1}" "$HOME/.ivy2/cache"; do
+          [ -d "$dir" ] || continue
+          used="$(mktemp)"
+          find "$dir" -type f -anewer "$marker" -printf '%h\n' | sort -u > "$used"
+          if [ ! -s "$used" ]; then
+            echo "No file in $dir was read (or access times aren't tracked), so nothing is pruned there."
+            continue
+          fi
+          before="$(du -sh "$dir" | cut -f1)"
+          find "$dir" -type f ! -anewer "$marker" -printf '%h\n' | sort -u | comm -23 - "$used" |
+            while IFS= read -r unused; do find "$unused" -maxdepth 1 -type f -delete; done
+          find "$dir" -mindepth 1 -type d -empty -delete
+          echo "Pruned $dir: $before -> $(du -sh "$dir" | cut -f1)"
+        done
   update-readme:
     name: Update README
     runs-on: ubuntu-latest
@@ -128,6 +212,15 @@ jobs:
       uses: sbt/setup-sbt@v1.5.7
     - name: Cache Dependencies
       uses: coursier/cache-action@v9.0.1
+    - name: Mark Dependency Cache
+      if: ${{ runner.os == 'Linux' }}
+      run: |
+        for dir in "${COURSIER_CACHE:-$HOME/.cache/coursier/v1}" "$HOME/.ivy2/cache"; do
+          if [ -d "$dir" ]; then
+            find "$dir" -type f -exec touch -a -d '2000-01-01T00:00:00Z' {} +
+          fi
+        done
+        touch "$RUNNER_TEMP/dependency-cache-marker"
     - name: Generate Readme
       run: sbt --no-colors docs/generateReadme
     - name: Generate Token
@@ -165,6 +258,25 @@ jobs:
       env:
         GITHUB_TOKEN: ${{ steps.generate-token.outputs.token }}
         PR_URL: ${{ steps.cpr.outputs.pull-request-url }}
+    - name: Prune Dependency Cache
+      if: ${{ success() && runner.os == 'Linux' }}
+      run: |
+        marker="$RUNNER_TEMP/dependency-cache-marker"
+        [ -f "$marker" ] || exit 0
+        for dir in "${COURSIER_CACHE:-$HOME/.cache/coursier/v1}" "$HOME/.ivy2/cache"; do
+          [ -d "$dir" ] || continue
+          used="$(mktemp)"
+          find "$dir" -type f -anewer "$marker" -printf '%h\n' | sort -u > "$used"
+          if [ ! -s "$used" ]; then
+            echo "No file in $dir was read (or access times aren't tracked), so nothing is pruned there."
+            continue
+          fi
+          before="$(du -sh "$dir" | cut -f1)"
+          find "$dir" -type f ! -anewer "$marker" -printf '%h\n' | sort -u | comm -23 - "$used" |
+            while IFS= read -r unused; do find "$unused" -maxdepth 1 -type f -delete; done
+          find "$dir" -mindepth 1 -type d -empty -delete
+          echo "Pruned $dir: $before -> $(du -sh "$dir" | cut -f1)"
+        done
   ci:
     name: ci
     runs-on: ubuntu-latest
@@ -202,6 +314,15 @@ jobs:
       uses: sbt/setup-sbt@v1.5.7
     - name: Cache Dependencies
       uses: coursier/cache-action@v9.0.1
+    - name: Mark Dependency Cache
+      if: ${{ runner.os == 'Linux' }}
+      run: |
+        for dir in "${COURSIER_CACHE:-$HOME/.cache/coursier/v1}" "$HOME/.ivy2/cache"; do
+          if [ -d "$dir" ]; then
+            find "$dir" -type f -exec touch -a -d '2000-01-01T00:00:00Z' {} +
+          fi
+        done
+        touch "$RUNNER_TEMP/dependency-cache-marker"
     - name: Release
       run: sbt --no-colors ci-release
       env:
@@ -209,6 +330,25 @@ jobs:
         PGP_SECRET: ${{ secrets.PGP_SECRET }}
         SONATYPE_PASSWORD: ${{ secrets.SONATYPE_PASSWORD }}
         SONATYPE_USERNAME: ${{ secrets.SONATYPE_USERNAME }}
+    - name: Prune Dependency Cache
+      if: ${{ success() && runner.os == 'Linux' }}
+      run: |
+        marker="$RUNNER_TEMP/dependency-cache-marker"
+        [ -f "$marker" ] || exit 0
+        for dir in "${COURSIER_CACHE:-$HOME/.cache/coursier/v1}" "$HOME/.ivy2/cache"; do
+          [ -d "$dir" ] || continue
+          used="$(mktemp)"
+          find "$dir" -type f -anewer "$marker" -printf '%h\n' | sort -u > "$used"
+          if [ ! -s "$used" ]; then
+            echo "No file in $dir was read (or access times aren't tracked), so nothing is pruned there."
+            continue
+          fi
+          before="$(du -sh "$dir" | cut -f1)"
+          find "$dir" -type f ! -anewer "$marker" -printf '%h\n' | sort -u | comm -23 - "$used" |
+            while IFS= read -r unused; do find "$unused" -maxdepth 1 -type f -delete; done
+          find "$dir" -mindepth 1 -type d -empty -delete
+          echo "Pruned $dir: $before -> $(du -sh "$dir" | cut -f1)"
+        done
   release-docs:
     name: Release Docs
     runs-on: ubuntu-latest
@@ -231,6 +371,15 @@ jobs:
       uses: sbt/setup-sbt@v1.5.7
     - name: Cache Dependencies
       uses: coursier/cache-action@v9.0.1
+    - name: Mark Dependency Cache
+      if: ${{ runner.os == 'Linux' }}
+      run: |
+        for dir in "${COURSIER_CACHE:-$HOME/.cache/coursier/v1}" "$HOME/.ivy2/cache"; do
+          if [ -d "$dir" ]; then
+            find "$dir" -type f -exec touch -a -d '2000-01-01T00:00:00Z' {} +
+          fi
+        done
+        touch "$RUNNER_TEMP/dependency-cache-marker"
     - name: Setup NodeJs
       uses: actions/setup-node@v7.2.0
       with:
@@ -238,6 +387,25 @@ jobs:
         registry-url: https://registry.npmjs.org
     - name: Publish Docs to NPM Registry
       run: sbt --no-colors docs/publishToNpm
+    - name: Prune Dependency Cache
+      if: ${{ success() && runner.os == 'Linux' }}
+      run: |
+        marker="$RUNNER_TEMP/dependency-cache-marker"
+        [ -f "$marker" ] || exit 0
+        for dir in "${COURSIER_CACHE:-$HOME/.cache/coursier/v1}" "$HOME/.ivy2/cache"; do
+          [ -d "$dir" ] || continue
+          used="$(mktemp)"
+          find "$dir" -type f -anewer "$marker" -printf '%h\n' | sort -u > "$used"
+          if [ ! -s "$used" ]; then
+            echo "No file in $dir was read (or access times aren't tracked), so nothing is pruned there."
+            continue
+          fi
+          before="$(du -sh "$dir" | cut -f1)"
+          find "$dir" -type f ! -anewer "$marker" -printf '%h\n' | sort -u | comm -23 - "$used" |
+            while IFS= read -r unused; do find "$unused" -maxdepth 1 -type f -delete; done
+          find "$dir" -mindepth 1 -type d -empty -delete
+          echo "Pruned $dir: $before -> $(du -sh "$dir" | cut -f1)"
+        done
   notify-docs-release:
     name: Notify Docs Release
     runs-on: ubuntu-latest
