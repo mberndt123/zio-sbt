@@ -1,7 +1,7 @@
 name: Prune test
 on: push
 env:
-  COURSIER_CACHE_ACTION_CACHE_VERSION: prune-action-1
+  COURSIER_CACHE_ACTION_CACHE_VERSION: upstream-prune-1
 jobs:
   prune:
     runs-on: ubuntu-latest
@@ -16,7 +16,7 @@ jobs:
         run: |
           cat > "$RUNNER_TEMP/verify.sh" <<'EOS'
           set -e
-          [ -f "$RUNNER_TEMP/dependency-cache-marker" ] || { echo "::notice title=verify::pruning did not run"; exit 0; }
+          [ "$EXACT_HIT" = true ] && { echo "::notice title=verify::exact hit, no pruning expected"; exit 0; }
           if find ~/.cache/coursier/v1 -path '*dev/zio/zio-json_3*' -type f | grep -q .; then echo "::error title=verify::zio-json was not pruned"; exit 1; fi
           find ~/.cache/coursier/v1 -path '*dev/zio/zio_3/2.1.20/*' -name '*.jar' | grep -q . || { echo "::error title=verify::zio was pruned"; exit 1; }
           echo '0.0.0.0 repo1.maven.org repo.maven.apache.org repo.scala-sbt.org scala.jfrog.io' | sudo tee -a /etc/hosts
@@ -27,14 +27,16 @@ jobs:
       - name: Verify after the cache is saved
         uses: gacts/run-and-post-run@v1
         with:
-          post: bash "$RUNNER_TEMP/verify.sh"
+          post: EXACT_HIT=$(cat "$RUNNER_TEMP/exact-hit") bash "$RUNNER_TEMP/verify.sh"
       - name: Cache Dependencies
         id: cache-dependencies
-        uses: coursier/cache-action@v9.0.1
+        uses: ./.github/actions/cache-action-prune
         with:
           extraKey: ${{ github.workflow }}
+          prune: 'true'
       - name: Check restored cache
         run: |
+          echo "${{ steps.cache-dependencies.outputs.cache-hit-coursier }}" > "$RUNNER_TEMP/exact-hit"
           echo "::notice title=cache-hit::coursier=${{ steps.cache-dependencies.outputs.cache-hit-coursier }} sbt=${{ steps.cache-dependencies.outputs.cache-hit-sbt-ivy2-cache }}"
           if find ~/.cache/coursier/v1 -path '*dev/zio/zio-json_3*' -type f 2>/dev/null | grep -q .; then
             echo "::warning title=restored::restored cache contains zio-json"
@@ -52,9 +54,6 @@ jobs:
           echo 'object Main extends zio.ZIOAppDefault { def run = zio.Console.printLine("hi") }' > src/main/scala/Main.scala
           sbt --no-colors compile
           sbt --no-colors 'set libraryDependencies += "dev.zio" %% "zio-json" % "0.7.44"' update
-      - name: Prune Dependency Cache
-        uses: mberndt123/zio-sbt/.github/actions/prune-dependency-cache@feat/prune-dependency-cache
-        if: ${{ runner.os == 'Linux' && (steps.cache-dependencies.outputs.cache-hit-coursier != 'true' || steps.cache-dependencies.outputs.cache-hit-sbt-ivy2-cache != 'true') }}
       - name: Build like a fresh checkout
         run: |
           cd /tmp/proj && rm -rf target project/target project/project
