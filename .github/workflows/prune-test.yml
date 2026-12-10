@@ -5,7 +5,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest]
+        os: [ubuntu-latest, ubuntu-22.04, ubuntu-24.04-arm]
         prune: [true, false]
     runs-on: ${{ matrix.os }}
     steps:
@@ -40,9 +40,11 @@ jobs:
             fi
           done
           touch "$RUNNER_TEMP/dependency-cache-marker"
-      - name: Build after marking
+      - name: Build after marking (like a fresh checkout)
         working-directory: proj
-        run: sbt --no-colors clean compile
+        run: |
+          rm -rf target project/target project/project
+          sbt --no-colors compile
       - name: Check a read updated the access time
         run: find ~/.cache/coursier/v1 -path '*dev/zio/zio_3/*' -name '*.jar' -anewer "$RUNNER_TEMP/dependency-cache-marker" | grep -q .
       - name: Prune Dependency Cache
