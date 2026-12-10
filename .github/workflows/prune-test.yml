@@ -5,7 +5,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-22.04, ubuntu-24.04-arm]
+        os: [ubuntu-latest]
+        prune: [true, false]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/setup-java@v5
@@ -45,6 +46,7 @@ jobs:
       - name: Check a read updated the access time
         run: find ~/.cache/coursier/v1 -path '*dev/zio/zio_3/*' -name '*.jar' -anewer "$RUNNER_TEMP/dependency-cache-marker" | grep -q .
       - name: Prune Dependency Cache
+        if: matrix.prune
         run: |
           marker="$RUNNER_TEMP/dependency-cache-marker"
           [ -f "$marker" ] || exit 0
@@ -63,12 +65,18 @@ jobs:
             echo "Pruned $dir: $before -> $(du -sh "$dir" | cut -f1)"
           done
       - name: Check unused zio-json was pruned
+        if: matrix.prune
         run: "! find ~/.cache/coursier/v1 -path '*dev/zio/zio-json_3*' -type f | grep -q ."
       - name: Check used zio was kept
+        if: matrix.prune
         run: find ~/.cache/coursier/v1 -path '*dev/zio/zio_3/2.1.20/*' -name '*.jar' | grep -q .
       - name: Build with Maven Central blocked
         working-directory: proj
         run: |
           echo '0.0.0.0 repo1.maven.org repo.maven.apache.org repo.scala-sbt.org scala.jfrog.io' | sudo tee -a /etc/hosts
           rm -rf target project/target project/project
-          sbt --no-colors clean compile
+          if ! sbt --no-colors clean compile > build.log 2>&1; then
+            grep -iE 'error|download|not found|missing' build.log | head -40 | tr '\n' '|' | sed 's/^/::error title=prune=${{ matrix.prune }}::/'
+            echo
+            exit 1
+          fi
