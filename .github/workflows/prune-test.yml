@@ -1,7 +1,7 @@
 name: Prune test
 on: push
 env:
-  COURSIER_CACHE_ACTION_CACHE_VERSION: upstream-prune-1
+  COURSIER_CACHE_ACTION_CACHE_VERSION: upstream-prune-2
 jobs:
   prune:
     runs-on: ubuntu-latest
@@ -17,6 +17,7 @@ jobs:
           cat > "$RUNNER_TEMP/verify.sh" <<'EOS'
           set -e
           [ "$EXACT_HIT" = true ] && { echo "::notice title=verify::exact hit, no pruning expected"; exit 0; }
+          [ -f "$RUNNER_TEMP/seeded" ] && { echo "::notice title=verify::zio-json was only just downloaded, so it counts as used"; exit 0; }
           if find ~/.cache/coursier/v1 -path '*dev/zio/zio-json_3*' -type f | grep -q .; then echo "::error title=verify::zio-json was not pruned"; exit 1; fi
           find ~/.cache/coursier/v1 -path '*dev/zio/zio_3/2.1.20/*' -name '*.jar' | grep -q . || { echo "::error title=verify::zio was pruned"; exit 1; }
           echo '0.0.0.0 repo1.maven.org repo.maven.apache.org repo.scala-sbt.org scala.jfrog.io' | sudo tee -a /etc/hosts
@@ -53,7 +54,10 @@ jobs:
           echo 'libraryDependencies += "dev.zio" %% "zio" % "2.1.20"' >> build.sbt
           echo 'object Main extends zio.ZIOAppDefault { def run = zio.Console.printLine("hi") }' > src/main/scala/Main.scala
           sbt --no-colors compile
-          sbt --no-colors 'set libraryDependencies += "dev.zio" %% "zio-json" % "0.7.44"' update
+          if ! find ~/.cache/coursier/v1 -path '*dev/zio/zio-json_3*' -type f 2>/dev/null | grep -q .; then
+            sbt --no-colors 'set libraryDependencies += "dev.zio" %% "zio-json" % "0.7.44"' update
+            touch "$RUNNER_TEMP/seeded"
+          fi
       - name: Build like a fresh checkout
         run: |
           cd /tmp/proj && rm -rf target project/target project/project
