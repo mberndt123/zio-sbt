@@ -10,18 +10,37 @@ jobs:
           distribution: corretto
           java-version: '17'
       - uses: sbt/setup-sbt@v1
+      - name: Write verification script
+        run: |
+          cat > "$RUNNER_TEMP/verify.sh" <<'EOS'
+          set -e
+          [ -f "$RUNNER_TEMP/dependency-cache-marker" ] || { echo "::notice title=verify::pruning did not run"; exit 0; }
+          if find ~/.cache/coursier/v1 -path '*dev/zio/zio-json_3*' -type f | grep -q .; then echo "::error title=verify::zio-json was not pruned"; exit 1; fi
+          find ~/.cache/coursier/v1 -path '*dev/zio/zio_3/2.1.20/*' -name '*.jar' | grep -q . || { echo "::error title=verify::zio was pruned"; exit 1; }
+          echo '0.0.0.0 repo1.maven.org repo.maven.apache.org repo.scala-sbt.org scala.jfrog.io' | sudo tee -a /etc/hosts
+          cd /tmp/proj && rm -rf target project/target project/project
+          sbt --no-colors compile > build.log 2>&1 || { echo "::error title=verify::offline build failed: $(grep -iE 'error downloading' build.log | head -3 | tr '\n' ' ')"; exit 1; }
+          echo "::notice title=verify::zio-json pruned, zio kept, offline build ok"
+          EOS
+      - name: Verify after the cache is saved
+        uses: gacts/run-and-post-run@v1
+        with:
+          post: bash "$RUNNER_TEMP/verify.sh"
       - name: Cache Dependencies
         id: cache-dependencies
         uses: coursier/cache-action@v9.0.1
         with:
           extraKey: ${{ github.workflow }}
-      - name: Report cache hits
+      - name: Check restored cache
         run: |
           echo "::notice title=cache-hit::coursier=${{ steps.cache-dependencies.outputs.cache-hit-coursier }} sbt=${{ steps.cache-dependencies.outputs.cache-hit-sbt-ivy2-cache }}"
-      - name: Mark Dependency Cache
-        if: ${{ runner.os == 'Linux' && (steps.cache-dependencies.outputs.cache-hit-coursier != 'true' || steps.cache-dependencies.outputs.cache-hit-sbt-ivy2-cache != 'true') }}
-        run: "for dir in \"${COURSIER_CACHE:-$HOME/.cache/coursier/v1}\" \"$HOME/.ivy2/cache\"; do\n  if [ -d \"$dir\" ]; then\n    find \"$dir\" -type f -exec touch -a -d '2000-01-01T00:00:00Z' {} +\n  fi\ndone\ntouch \"$RUNNER_TEMP/dependency-cache-marker\"\n"
-      - name: Build
+          if find ~/.cache/coursier/v1 -path '*dev/zio/zio-json_3*' -type f 2>/dev/null | grep -q .; then
+            echo "::warning title=restored::restored cache contains zio-json"
+            [ "${{ steps.cache-dependencies.outputs.cache-hit-coursier }}" != true ]
+          else
+            echo "::notice title=restored::restored cache has no zio-json"
+          fi
+      - name: Warm cache, plus an unused dependency
         run: |
           mkdir -p /tmp/proj/src/main/scala /tmp/proj/project
           cd /tmp/proj
@@ -30,6 +49,11 @@ jobs:
           echo 'libraryDependencies += "dev.zio" %% "zio" % "2.1.20"' >> build.sbt
           echo 'object Main extends zio.ZIOAppDefault { def run = zio.Console.printLine("hi") }' > src/main/scala/Main.scala
           sbt --no-colors compile
+          sbt --no-colors 'set libraryDependencies += "dev.zio" %% "zio-json" % "0.7.44"' update
       - name: Prune Dependency Cache
-        if: ${{ success() && runner.os == 'Linux' && (steps.cache-dependencies.outputs.cache-hit-coursier != 'true' || steps.cache-dependencies.outputs.cache-hit-sbt-ivy2-cache != 'true') }}
-        run: "marker=\"$RUNNER_TEMP/dependency-cache-marker\"\n[ -f \"$marker\" ] || exit 0\nfor dir in \"${COURSIER_CACHE:-$HOME/.cache/coursier/v1}\" \"$HOME/.ivy2/cache\"; do\n  [ -d \"$dir\" ] || continue\n  used=\"$(mktemp)\"\n  find \"$dir\" -type f -anewer \"$marker\" -printf '%h\\n' | sort -u > \"$used\"\n  if [ ! -s \"$used\" ]; then\n    echo \"No file in $dir was read (or access times aren't tracked), so nothing is pruned there.\"\n    continue\n  fi\n  before=\"$(du -sh \"$dir\" | cut -f1)\"\n  find \"$dir\" -type f ! -anewer \"$marker\" -printf '%h\\n' | sort -u | comm -23 - \"$used\" |\n    while IFS= read -r unused; do find \"$unused\" -maxdepth 1 -type f -delete; done\n  find \"$dir\" -mindepth 1 -type d -empty -delete\n  echo \"Pruned $dir: $before -> $(du -sh \"$dir\" | cut -f1)\"\ndone\n"
+        uses: mberndt123/zio-sbt/.github/actions/prune-dependency-cache@feat/prune-dependency-cache
+        if: ${{ runner.os == 'Linux' && (steps.cache-dependencies.outputs.cache-hit-coursier != 'true' || steps.cache-dependencies.outputs.cache-hit-sbt-ivy2-cache != 'true') }}
+      - name: Build like a fresh checkout
+        run: |
+          cd /tmp/proj && rm -rf target project/target project/project
+          sbt --no-colors compile
